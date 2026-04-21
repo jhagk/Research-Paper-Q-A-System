@@ -1,0 +1,97 @@
+# create_vectordb.py
+
+import os
+from langchain_community.document_loaders import PyPDFLoader, DirectoryLoader
+from langchain_text_splitters import RecursiveCharacterTextSplitter   # ✅ fixed
+from langchain_community.vectorstores import Chroma
+from langchain_community.embeddings import HuggingFaceEmbeddings
+
+# ── CONFIG ───────────────────────────────────────────────────────────────────
+PDF_DIR      = r"C:\Users\GAUTAM KUMAR JHA\gkrag\data\pdf"       # ✅ updated path
+VECTORDB_DIR = r"C:\Users\GAUTAM KUMAR JHA\gkrag\vectordb"
+EMBED_MODEL  = "all-MiniLM-L6-v2"
+CHUNK_SIZE   = 500
+CHUNK_OVERLAP = 50
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+
+def load_pdfs(pdf_dir: str):
+    """Load all PDFs from a directory."""
+    loader = DirectoryLoader(
+        pdf_dir,
+        glob="**/*.pdf",
+        loader_cls=PyPDFLoader,
+        show_progress=True
+    )
+    documents = loader.load()
+    print(f"✅ Loaded {len(documents)} pages from PDFs.")
+    return documents
+
+
+def split_documents(documents):
+    """Split documents into chunks."""
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=CHUNK_SIZE,
+        chunk_overlap=CHUNK_OVERLAP
+    )
+    chunks = splitter.split_documents(documents)
+    print(f"✅ Split into {len(chunks)} chunks.")
+    return chunks
+
+
+def create_vectordb(chunks, persist_dir: str):
+    """Embed chunks and save to ChromaDB."""
+    print("⏳ Loading embedding model (first run may download it)...")
+    embeddings = HuggingFaceEmbeddings(model_name=EMBED_MODEL)
+
+    print("⏳ Creating vector database...")
+    vectordb = Chroma.from_documents(
+        documents=chunks,
+        embedding=embeddings,
+        persist_directory=persist_dir
+    )
+    vectordb.persist()
+    print(f"✅ Vector database saved to '{persist_dir}'")
+    return vectordb
+
+
+def load_vectordb(persist_dir: str):
+    """Load an existing vector database."""
+    embeddings = HuggingFaceEmbeddings(model_name=EMBED_MODEL)
+    vectordb = Chroma(
+        persist_directory=persist_dir,
+        embedding_function=embeddings
+    )
+    print(f"✅ Loaded existing vector database from '{persist_dir}'")
+    return vectordb
+
+
+def search(vectordb, query: str, k: int = 3):
+    """Search the vector DB for relevant chunks."""
+    results = vectordb.similarity_search(query, k=k)
+    print(f"\n🔍 Top {k} results for: '{query}'\n")
+    for i, doc in enumerate(results, 1):
+        print(f"--- Result {i} ---")
+        print(f"Source : {doc.metadata.get('source', 'N/A')}  |  Page: {doc.metadata.get('page', 'N/A')}")
+        print(doc.page_content[:300])
+        print()
+    return results
+
+
+# ── MAIN ─────────────────────────────────────────────────────────────────────
+if __name__ == "__main__":
+    os.makedirs(PDF_DIR, exist_ok=True)
+    os.makedirs(VECTORDB_DIR, exist_ok=True)
+
+    # Step 1 – Load PDFs
+    docs = load_pdfs(PDF_DIR)
+
+    # Step 2 – Chunk them
+    chunks = split_documents(docs)
+
+    # Step 3 – Create & persist vector DB
+    db = create_vectordb(chunks, VECTORDB_DIR)
+
+    # Step 4 – Test a search
+    search(db, query="What is attentiont?")
