@@ -1,0 +1,144 @@
+import os
+from langchain_community.vectorstores import Chroma
+from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.runnables import RunnablePassthrough
+from langchain_groq import ChatGroq
+
+# ── CONFIG ────────────────────────────────────────────────────────────────────
+VECTORDB_DIR = r"C:\Users\GAUTAM KUMAR JHA\gkrag\vectordb"
+EMBED_MODEL  = "all-MiniLM-L6-v2"
+TOP_K        = 3
+os.environ["GOOGLE_API_KEY"] = "xxxxxxxxxxxxxxxxxxxxxxxxxx"  # moved to top
+
+
+# ── STEP 1: Load VectorDB ─────────────────────────────────────────────────────
+def load_vectordb(persist_dir: str):
+    embeddings = HuggingFaceEmbeddings(model_name=EMBED_MODEL)
+    vectordb = Chroma(
+        persist_directory=persist_dir,
+        embedding_function=embeddings
+    )
+    print(f"✅ Loaded VectorDB — {vectordb._collection.count()} chunks available.")
+    return vectordb
+
+
+# ── STEP 2: Build Retriever ───────────────────────────────────────────────────
+def get_retriever(vectordb, k: int = TOP_K):
+    retriever = vectordb.as_retriever(
+        search_type="similarity",
+        search_kwargs={"k": k}
+    )
+    print(f"✅ Retriever ready — will fetch top {k} chunks per query.")
+    return retriever
+
+
+# ── STEP 3: Load LLM ──────────────────────────────────────────────────────────
+"""def load_llm():
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.0-flash",           # ✅ FIX: gemini-2.5-flash → gemini-1.5-flash
+        temperature=0,
+        google_api_key=os.getenv("GOOGLE_API_KEY"),
+    )
+    print("✅ LLM loaded — Gemini (gemini-2.0-flash)")
+    print(f"   Model: {llm.model}")         # ✅ confirms LLM is loaded correctly
+    return llm"""
+    
+os.environ["GROQ_API_KEY"] = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx"  # ← add your key                              # ✅ return present
+
+def load_llm():
+    llm = ChatGroq(
+        model="llama-3.3-70b-versatile",
+        temperature=0,
+        api_key=os.getenv("GROQ_API_KEY"),
+    )
+    print("✅ LLM loaded — Groq (llama-3.3-70b-versatile)")
+    print(f"   Model: {llm.model_name}")    # confirms LLM loaded correctly
+    return llm
+
+# ── STEP 4: Build Prompt Template ────────────────────────────────────────────
+def get_prompt():
+    template = """
+You are a helpful assistant. Answer the question using ONLY the context provided below.
+If the answer is not in the context, say "I don't know based on the provided documents."
+
+CONTEXT:
+{context}
+
+QUESTION:
+{question}
+
+ANSWER:
+"""
+    return ChatPromptTemplate.from_template(template)
+
+
+# ── STEP 5: Format retrieved chunks ──────────────────────────────────────────
+def format_docs(docs):
+    formatted = []
+    for i, doc in enumerate(docs, 1):
+        source = doc.metadata.get("source", "Unknown")
+        page   = doc.metadata.get("page", "?")
+        formatted.append(
+            f"[Chunk {i} | Source: {os.path.basename(source)} | Page: {page}]\n"
+            f"{doc.page_content}"
+        )
+    return "\n\n".join(formatted)
+
+
+# ── STEP 6: Build RAG Chain ───────────────────────────────────────────────────
+def build_rag_chain(retriever, llm, prompt):
+    chain = (
+        {
+            "context" : retriever | format_docs,
+            "question": RunnablePassthrough()
+        }
+        | prompt
+        | llm
+        | StrOutputParser()
+    )
+    print("✅ RAG chain built successfully.")   # ✅ confirms chain is built
+    return chain
+
+
+# ── STEP 7: Ask a question ────────────────────────────────────────────────────
+def ask(chain, retriever, question: str):
+    print(f"\n{'='*60}")
+    print(f"  QUESTION: {question}")
+    print(f"{'='*60}")
+
+    retrieved_docs = retriever.invoke(question)
+    print(f"\n📄 Retrieved {len(retrieved_docs)} chunks:")
+    for i, doc in enumerate(retrieved_docs, 1):
+        src  = os.path.basename(doc.metadata.get("source", "Unknown"))
+        page = doc.metadata.get("page", "?")
+        print(f"\n  ── Chunk {i} [{src} | Page {page}] ──")
+        print(f"  {doc.page_content[:200]}...")
+
+    print(f"\n🤖 LLM ANSWER:")
+    print("─" * 60)
+    answer = chain.invoke(question)
+    print(answer)
+    print("─" * 60)
+    return answer
+
+
+# ── MAIN ──────────────────────────────────────────────────────────────────────
+if __name__ == "__main__":
+
+    vectordb  = load_vectordb(VECTORDB_DIR)
+    retriever = get_retriever(vectordb, k=TOP_K)
+    llm       = load_llm()
+    prompt    = get_prompt()
+    rag_chain = build_rag_chain(retriever, llm, prompt)
+
+    # Interactive mode
+    while True:
+        user_input = input("\nYour question (or 'exit' to quit): ").strip()
+        if user_input.lower() == "exit":
+            print("Goodbye!")
+            break
+        if user_input:
+            ask(rag_chain, retriever, user_input)
